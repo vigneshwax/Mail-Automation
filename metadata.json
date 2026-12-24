@@ -1,0 +1,6 @@
+{
+  "name": "HRVerse",
+  "description": "Personal job application management, HTML email automation, OCR extraction, and recruitment CRM platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
