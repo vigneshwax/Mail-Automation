@@ -1,0 +1,11 @@
+HRVerse — Google Sheets Database Template (Updated),
+Purpose,Worksheet structure for the HRVerse Google Sheets database.
+Setup,"Upload to Google Drive, open with Google Sheets, and keep access Restricted/private."
+Tabs,Keep every worksheet tab name and header row exactly as provided.
+Bulk outreach,Bulk_Email_Contacts stores imported companies; Bulk_Email_Campaigns stores campaign settings; Bulk_Email_Logs stores per-recipient draft/send history.
+Email safety,Importing contacts must never send emails automatically. Preview and explicit confirmation are required before sending.
+Status accuracy,Record Gmail API acceptance separately from actual delivery; do not label an accepted message as delivered.
+Security,"Never put OAuth secrets, refresh tokens, or service-account keys in spreadsheet cells or frontend code."
+User isolation,Keep user_id on records and enforce ownership in the backend; a spreadsheet alone does not provide row-level security.
+Contact hygiene,"Validate complete email addresses, detect duplicates, and honor do-not-contact/opt-out records where applicable."
+Limitation,"This workbook defines worksheet names and headers only; it does not configure Google OAuth, Drive, or Gmail APIs."

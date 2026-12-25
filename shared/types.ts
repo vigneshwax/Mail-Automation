@@ -227,6 +227,28 @@ export interface IntegrationStatus {
   missingVariables: string[];
 }
 
+export interface SchemaSyncWorksheetReport {
+  title: string;
+  status: 'Created' | 'Updated' | 'Ready';
+  dataRows: number;
+  columns: string[];
+  addedColumns: string[];
+  extraColumns: string[];
+}
+
+export interface SchemaSyncReport {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  checkedAt: string;
+  createdWorksheets: string[];
+  preservedWorksheets: string[];
+  formattingApplied: string[];
+  conflictsAndNotes: string[];
+  warnings: string[];
+  bulkReady: boolean;
+  worksheets: SchemaSyncWorksheetReport[];
+}
+
 export interface WorkspaceBootstrap {
   profile: CandidateProfile;
   applications: JobApplication[];

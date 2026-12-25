@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
+  AreaChart,
+  Area,
   BarChart,
   Bar,
   XAxis,
@@ -9,7 +11,7 @@ import {
   Tooltip,
 } from 'recharts';
 import { Download } from 'lucide-react';
-import type { FollowUpReminder, JobApplication } from '../../../shared/types.ts';
+import type { EmailLog, FollowUpReminder, JobApplication } from '../../../shared/types.ts';
 import {
   exportApplicationsCsv,
   exportApplicationsExcelXml,
@@ -18,13 +20,14 @@ import {
 
 interface ReportsViewProps {
   applications: JobApplication[];
+  emailLogs?: EmailLog[];
   followUps: FollowUpReminder[];
   onToast: (type: 'success' | 'error', text: string) => void;
 }
 
 type RangeKey = '7d' | '30d' | '90d' | 'year' | 'custom';
 
-export function ReportsView({ applications, followUps, onToast }: ReportsViewProps) {
+export function ReportsView({ applications, emailLogs = [], followUps, onToast }: ReportsViewProps) {
   const [range, setRange] = useState<RangeKey>('30d');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -77,6 +80,47 @@ export function ReportsView({ applications, followUps, onToast }: ReportsViewPro
       .slice(0, 8)
       .map(([name, count]) => ({ name: name.length > 20 ? `${name.slice(0, 18)}…` : name, count }));
   }, [filtered]);
+
+  const weeklyActivity = useMemo(() => {
+    const days: { label: string; iso: string; applications: number; sent: number }[] = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const iso = d.toISOString().slice(0, 10);
+      days.push({
+        label: d.toLocaleDateString(undefined, { weekday: 'short' }),
+        iso,
+        applications: applications.filter((a) => a.created_at.slice(0, 10) === iso).length,
+        sent: emailLogs.filter(
+          (l) => l.email_status === 'Sent' && (l.sent_at || l.created_at).slice(0, 10) === iso
+        ).length,
+      });
+    }
+    return days;
+  }, [applications, emailLogs]);
+
+  const monthlyTrends = useMemo(() => {
+    const monthsBack = range === 'year' ? 11 : 5;
+    const map = new Map<string, number>();
+    for (let i = monthsBack; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(1);
+      d.setMonth(d.getMonth() - i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      map.set(key, 0);
+    }
+    for (const a of applications) {
+      const key = a.created_at.slice(0, 7);
+      if (map.has(key)) map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return Array.from(map.entries()).map(([month, count]) => ({
+      month: new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, {
+        month: 'short',
+        year: '2-digit',
+      }),
+      count,
+    }));
+  }, [applications, range]);
 
   const byRole = useMemo(() => {
     const map = new Map<string, number>();
@@ -196,7 +240,63 @@ export function ReportsView({ applications, followUps, onToast }: ReportsViewPro
         ))}
       </div>
 
-      {/* Charts */}
+      {/* Trend Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="mb-4">
+            <h2 className="text-sm font-semibold text-slate-900">Weekly Application Activity</h2>
+            <p className="text-xs text-slate-500">Applications created vs. emails submitted (last 7 days)</p>
+          </div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={weeklyActivity}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#64748b' }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748b' }} />
+                <Tooltip />
+                <Area
+                  type="monotone"
+                  dataKey="applications"
+                  name="Applications"
+                  stroke="#1e293b"
+                  fill="#e2e8f0"
+                  strokeWidth={2}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="sent"
+                  name="Emails Sent"
+                  stroke="#3730a3"
+                  fill="#c7d2fe"
+                  strokeWidth={2}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <div className="mb-4">
+            <h2 className="text-sm font-semibold text-slate-900">Monthly Application Trends</h2>
+            <p className="text-xs text-slate-500">
+              Volume recorded over the last {range === 'year' ? '12' : '6'} months
+            </p>
+          </div>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={monthlyTrends}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#64748b' }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748b' }} />
+                <Tooltip />
+                <Bar dataKey="count" name="Applications" fill="#3730a3" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
+      {/* Distribution Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <h2 className="text-sm font-semibold text-slate-900 mb-3">Applications by Company</h2>

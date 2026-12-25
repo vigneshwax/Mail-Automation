@@ -33,6 +33,7 @@ import {
   readSheetRows,
   SHEET_SCHEMAS,
   SPREADSHEET_TITLE,
+  getConfiguredSpreadsheetId,
   updateSheetRow,
   type SheetName,
 } from './googleSheets.ts';
@@ -395,7 +396,7 @@ export async function checkGoogleIntegrationStatus(
     return {
       databaseProvider: 'google_sheets',
       sheetsConnected: false,
-      spreadsheetId: process.env.GOOGLE_SHEETS_SPREADSHEET_ID || null,
+      spreadsheetId: getConfiguredSpreadsheetId() || null,
       spreadsheetTitle: SPREADSHEET_TITLE,
       sheetsError: 'Sign in with Google to connect HRVerse Database in Google Sheets.',
       storageProvider: 'google_drive',

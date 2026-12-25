@@ -41,7 +41,7 @@ import {
   updateBulkCampaign,
   updateBulkContact,
 } from './server/bulkStore.ts';
-import { SPREADSHEET_TITLE } from './server/googleSheets.ts';
+import { SPREADSHEET_TITLE, syncAndVerifyHrverseSchema } from './server/googleSheets.ts';
 import {
   createSystemTemplates,
   escapeHtml,
@@ -242,6 +242,23 @@ app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res)
     handleGoogleError(res, err, 'Integration check failed.');
   }
 });
+
+// Safe Google Sheets schema update, formatting, data validation & verification report
+app.post(
+  '/api/integrations/sheets/sync-schema',
+  requireAuth,
+  rateLimit(6, 60_000),
+  async (req: AuthedRequest, res) => {
+    const token = requireGoogleToken(req, res);
+    if (!token) return;
+    try {
+      const report = await syncAndVerifyHrverseSchema(token, req.user!.uid);
+      res.json(report);
+    } catch (err) {
+      handleGoogleError(res, err, 'Failed to update and verify the Google Sheets database.');
+    }
+  }
+);
 
 // Profile (Users + Settings tabs)
 app.put('/api/profile', requireAuth, async (req: AuthedRequest, res) => {

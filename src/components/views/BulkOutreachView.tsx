@@ -2,18 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
+  AlignLeft,
   Ban,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Code2,
+  Copy,
   Edit3,
+  Eye,
   FileSpreadsheet,
   FileText,
   History,
   LayoutTemplate,
   Loader2,
   Mail,
+  Maximize2,
   Monitor,
   Paperclip,
   RefreshCw,
@@ -23,6 +29,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  WrapText,
   X,
 } from 'lucide-react';
 import {
@@ -170,6 +177,12 @@ export function BulkOutreachView({
   const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
   const [previewIndex, setPreviewIndex] = useState(0);
   const [focusedField, setFocusedField] = useState<'subject' | 'body'>('body');
+  const [editorWrap, setEditorWrap] = useState(true);
+  const [bodyPreviewOpen, setBodyPreviewOpen] = useState(false);
+  const [editorExpanded, setEditorExpanded] = useState(false);
+  const [copiedHtml, setCopiedHtml] = useState(false);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Review / Send state
   const [draftingBusy, setDraftingBusy] = useState(false);
@@ -623,11 +636,91 @@ export function BulkOutreachView({
 
   const insertPlaceholder = (token: string) => {
     if (focusedField === 'subject') {
-      setEmailSubject((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}${token}`);
+      const el = subjectInputRef.current;
+      if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        const next = `${emailSubject.slice(0, start)}${token}${emailSubject.slice(end)}`;
+        setEmailSubject(next);
+        requestAnimationFrame(() => {
+          el.focus();
+          const pos = start + token.length;
+          el.setSelectionRange(pos, pos);
+        });
+      } else {
+        setEmailSubject((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}${token}`);
+      }
+      return;
+    }
+
+    const el = bodyTextareaRef.current;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = `${emailBody.slice(0, start)}${token}${emailBody.slice(end)}`;
+      setEmailBody(next);
+      requestAnimationFrame(() => {
+        el.focus();
+        const pos = start + token.length;
+        el.setSelectionRange(pos, pos);
+      });
     } else {
       setEmailBody((prev) => `${prev}${token}`);
     }
   };
+
+  const handleFormatHtml = () => {
+    const voidTags = new Set([
+      'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+    ]);
+    const tokens = emailBody
+      .replace(/>\s+</g, '><')
+      .split(/(<[^>]+>)/g)
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    let indent = 0;
+    const formatted: string[] = [];
+    for (const tok of tokens) {
+      if (tok.startsWith('</')) {
+        indent = Math.max(0, indent - 1);
+        formatted.push(`${'  '.repeat(indent)}${tok}`);
+      } else if (tok.startsWith('<')) {
+        const tagMatch = tok.match(/^<([a-zA-Z0-9-]+)/);
+        const tag = tagMatch?.[1]?.toLowerCase() ?? '';
+        const isSelfClosing =
+          tok.endsWith('/>') ||
+          tok.startsWith('<!') ||
+          tok.startsWith('<?') ||
+          voidTags.has(tag);
+        formatted.push(`${'  '.repeat(indent)}${tok}`);
+        if (!isSelfClosing && tag) indent += 1;
+      } else {
+        formatted.push(`${'  '.repeat(indent)}${tok}`);
+      }
+    }
+    setEmailBody(formatted.join('\n'));
+    onToast('success', 'HTML formatting tidied cleanly.');
+  };
+
+  const handleCopyHtml = async () => {
+    try {
+      await navigator.clipboard.writeText(emailBody);
+      setCopiedHtml(true);
+      window.setTimeout(() => setCopiedHtml(false), 1800);
+    } catch {
+      onToast('error', 'Unable to copy HTML to clipboard.');
+    }
+  };
+
+  const bodyStats = useMemo(() => {
+    const lines = emailBody ? emailBody.split(/\r?\n/).length : 0;
+    const chars = emailBody.length;
+    const foundTokens = Array.from(
+      new Set((emailBody.match(/\{\{\s*[a-zA-Z0-9_]+\s*\}\}/g) ?? []).map((t) => t.replace(/\s+/g, '')))
+    );
+    return { lines, chars, foundTokens };
+  }, [emailBody]);
 
   // ---------- Save Drafts & Send Emails ----------
 
@@ -1423,6 +1516,7 @@ export function BulkOutreachView({
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Email Subject</label>
               <input
+                ref={subjectInputRef}
                 type="text"
                 value={emailSubject}
                 onFocus={() => setFocusedField('subject')}
@@ -1432,17 +1526,126 @@ export function BulkOutreachView({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Email Body (HTML formatting preserved)
-              </label>
-              <textarea
-                value={emailBody}
-                onFocus={() => setFocusedField('body')}
-                onChange={(e) => setEmailBody(e.target.value)}
-                rows={12}
-                className="w-full px-3 py-2.5 text-xs font-mono leading-relaxed border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-700/20 focus:border-indigo-700"
-              />
+            <div className="rounded-xl border border-slate-700 bg-slate-900 overflow-hidden shadow-sm">
+              {/* Editor Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-800/90 border-b border-slate-700">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Code2 className="w-4 h-4 text-indigo-300 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-100 whitespace-nowrap">
+                    Email Body
+                  </span>
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 whitespace-nowrap">
+                    HTML
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setBodyPreviewOpen((v) => !v)}
+                    title={bodyPreviewOpen ? 'Switch back to HTML code' : 'Preview rendered email'}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      bodyPreviewOpen
+                        ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                        : 'bg-indigo-500/20 text-indigo-100 border border-indigo-400/40 hover:bg-indigo-500/30'
+                    }`}
+                  >
+                    {bodyPreviewOpen ? <Code2 className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    <span>{bodyPreviewOpen ? 'Code' : 'Preview'}</span>
+                  </button>
+                  {!bodyPreviewOpen && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleFormatHtml}
+                        title="Format HTML indentation"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-slate-700/70 hover:bg-slate-600 rounded-md transition-colors"
+                      >
+                        <AlignLeft className="w-3 h-3" />
+                        <span className="hidden sm:inline">Format</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditorWrap((w) => !w)}
+                        title={editorWrap ? 'Disable word wrap' : 'Enable word wrap'}
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                          editorWrap
+                            ? 'bg-indigo-600/40 text-indigo-100 border border-indigo-400/40'
+                            : 'text-slate-200 bg-slate-700/70 hover:bg-slate-600'
+                        }`}
+                      >
+                        <WrapText className="w-3 h-3" />
+                        <span className="hidden sm:inline">Wrap</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCopyHtml}
+                    title="Copy HTML"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-slate-700/70 hover:bg-slate-600 rounded-md transition-colors"
+                  >
+                    {copiedHtml ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span className="hidden sm:inline">{copiedHtml ? 'Copied' : 'Copy'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditorExpanded(true)}
+                    title="Expand HTML editor"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-200 bg-slate-700/70 hover:bg-slate-600 rounded-md transition-colors"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span className="hidden sm:inline">Expand</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Code Editor Input / Inline Preview */}
+              {bodyPreviewOpen ? (
+                <div className="bg-slate-100 p-3 min-h-[380px] max-h-[620px] overflow-auto">
+                  <HtmlPreviewFrame
+                    html={buildPreviewHtml(previewContact)}
+                    mode={previewMode}
+                    title="Inline HTML Email Preview"
+                    iframeClassName="min-h-[420px]"
+                  />
+                </div>
+              ) : (
+                <textarea
+                  ref={bodyTextareaRef}
+                  value={emailBody}
+                  onFocus={() => setFocusedField('body')}
+                  onChange={(e) => setEmailBody(e.target.value)}
+                  rows={16}
+                  spellCheck={false}
+                  wrap={editorWrap ? 'soft' : 'off'}
+                  placeholder="Write or paste your HTML email template here..."
+                  aria-label="HTML email body editor"
+                  className={`block w-full min-h-[380px] max-h-[620px] resize-y px-4 py-3.5 text-xs font-mono leading-6 bg-slate-900 text-slate-100 placeholder:text-slate-500 border-0 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500/60 ${
+                    editorWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre overflow-x-auto'
+                  }`}
+                />
+              )}
+
+              {/* Footer Status Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-slate-950/70 border-t border-slate-800 text-[11px] text-slate-400">
+                <div className="flex items-center gap-3 tabular-nums">
+                  <span>{bodyStats.lines} lines</span>
+                  <span>{bodyStats.chars.toLocaleString()} chars</span>
+                </div>
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  {bodyStats.foundTokens.length > 0 ? (
+                    <span className="text-emerald-300 truncate">
+                      {bodyStats.foundTokens.length} placeholder{bodyStats.foundTokens.length === 1 ? '' : 's'}:{' '}
+                      <span className="font-mono text-slate-300">
+                        {bodyStats.foundTokens.slice(0, 4).join(', ')}
+                        {bodyStats.foundTokens.length > 4 ? ` +${bodyStats.foundTokens.length - 4}` : ''}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">No dynamic placeholders detected</span>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Attachment & Compliance */}
@@ -1559,7 +1762,7 @@ export function BulkOutreachView({
               html={buildPreviewHtml(previewContact)}
               mode={previewMode}
               title="Bulk Email Preview"
-              iframeClassName="min-h-[540px]"
+              iframeClassName="min-h-[580px]"
             />
           </div>
         </div>
@@ -2154,6 +2357,92 @@ export function BulkOutreachView({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Expanded Fullscreen HTML Editor Modal */}
+      {editorExpanded && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Expanded HTML Email Body Editor"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 bg-slate-800 border-b border-slate-700">
+              <div className="flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-indigo-300" />
+                <span className="text-sm font-semibold text-white">HTML Email Body Editor</span>
+                {loadedTemplateName && (
+                  <span className="text-[11px] text-indigo-200 bg-indigo-500/20 border border-indigo-400/30 rounded px-2 py-0.5">
+                    {loadedTemplateName}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleFormatHtml}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-700 hover:bg-slate-600 rounded-lg"
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                  Format HTML
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditorWrap((w) => !w)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg ${
+                    editorWrap ? 'bg-indigo-600/50 text-white' : 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+                  }`}
+                >
+                  <WrapText className="w-3.5 h-3.5" />
+                  Wrap
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyHtml}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-200 bg-slate-700 hover:bg-slate-600 rounded-lg"
+                >
+                  {copiedHtml ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedHtml ? 'Copied' : 'Copy'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditorExpanded(false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-500 rounded-lg"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 min-h-0">
+              <textarea
+                value={emailBody}
+                onChange={(e) => setEmailBody(e.target.value)}
+                spellCheck={false}
+                wrap={editorWrap ? 'soft' : 'off'}
+                className={`w-full h-full p-4 text-xs font-mono leading-6 bg-slate-900 text-slate-100 border-0 border-b lg:border-b-0 lg:border-r border-slate-700 focus:outline-none resize-none ${
+                  editorWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre overflow-x-auto'
+                }`}
+              />
+              <div className="h-full bg-slate-100 overflow-auto p-3">
+                <HtmlPreviewFrame
+                  html={buildPreviewHtml(previewContact)}
+                  mode="desktop"
+                  title="Expanded Email Preview"
+                  iframeClassName="min-h-[600px] h-full"
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between px-4 py-2 bg-slate-950 border-t border-slate-800 text-[11px] text-slate-400">
+              <span className="tabular-nums">
+                {bodyStats.lines} lines · {bodyStats.chars.toLocaleString()} characters
+              </span>
+              <span className="truncate font-mono text-emerald-300">
+                {bodyStats.foundTokens.join('  ')}
+              </span>
             </div>
           </div>
         </div>

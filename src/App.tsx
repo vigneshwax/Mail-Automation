@@ -575,6 +575,7 @@ export default function App() {
               {activeSection === 'reports' && (
                 <ReportsView
                   applications={workspace.applications}
+                  emailLogs={workspace.emailLogs}
                   followUps={workspace.followUps}
                   onToast={pushToast}
                 />
