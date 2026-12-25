@@ -93,7 +93,7 @@ export function ConfirmSendModal({
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>
               Clicking Confirm &amp; Send submits this message directly through your connected Gmail
-              account. HRVerse records the Gmail message ID and protects against duplicate sends.
+              account. HRPilot records the Gmail message ID and protects against duplicate sends.
             </span>
           </div>
 

@@ -98,7 +98,7 @@ export default function App() {
         setGmailTokenReady(false);
         return;
       }
-      setWorkspaceError(err instanceof Error ? err.message : 'Unable to load HRVerse workspace.');
+      setWorkspaceError(err instanceof Error ? err.message : 'Unable to load HRPilot workspace.');
     } finally {
       setLoadingWorkspace(false);
     }
@@ -256,7 +256,7 @@ export default function App() {
       >
         {!sidebarCollapsed && (
           <span className="text-lg font-bold tracking-tight text-slate-900 font-display">
-            HRVerse
+            HRPilot
           </span>
         )}
         <button
@@ -312,7 +312,7 @@ export default function App() {
             className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
           >
             <p className="text-xs font-semibold text-slate-900 truncate">
-              {workspace?.profile.candidate_name || user.displayName || 'HRVerse User'}
+              {workspace?.profile.candidate_name || user.displayName || 'HRPilot User'}
             </p>
             <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
           </button>
@@ -358,7 +358,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-400 hidden sm:inline">HRVerse</span>
+              <span className="text-slate-400 hidden sm:inline">HRPilot</span>
               <span className="text-slate-300 hidden sm:inline">/</span>
               <span className="font-semibold text-slate-900 truncate">{activeNavLabel}</span>
             </div>

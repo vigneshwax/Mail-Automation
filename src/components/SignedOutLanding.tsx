@@ -9,7 +9,7 @@ export function SignedOutLanding({ onSignIn, isSigningIn, notice }: SignedOutLan
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-6">
         <div className="space-y-2">
-          <p className="text-xl font-bold tracking-tight text-slate-900 font-display">HRVerse</p>
+          <p className="text-xl font-bold tracking-tight text-slate-900 font-display">HRPilot</p>
           <h1 className="text-lg font-semibold text-slate-900">Sign in to your workspace</h1>
           <p className="text-xs text-slate-500 leading-relaxed">
             Connect Google to access your applications in Sheets, resumes in Drive, and send-only Gmail.

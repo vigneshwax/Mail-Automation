@@ -74,7 +74,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
       } catch {
         // ignore parse error
       }
-      console.warn('[HRVerse Auth] Firebase ID token lookup failed:', reason);
+      console.warn('[HRPilot Auth] Firebase ID token lookup failed:', reason);
       res.status(401).json({
         error: `Session verification failed (${reason}). Please sign in with Google again.`,
         code: 'AUTH_REQUIRED',
@@ -87,7 +87,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     };
     const account = data.users?.[0];
     if (!account?.localId || !account?.email) {
-      console.warn('[HRVerse Auth] Token lookup returned no localId or email.');
+      console.warn('[HRPilot Auth] Token lookup returned no localId or email.');
       res.status(401).json({
         error: 'Unable to verify your Google account email. Please sign in again.',
         code: 'AUTH_REQUIRED',
@@ -105,7 +105,7 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     req.user = verified;
     next();
   } catch (err) {
-    console.error('[HRVerse Auth] Identity Toolkit lookup error:', err instanceof Error ? err.message : err);
+    console.error('[HRPilot Auth] Identity Toolkit lookup error:', err instanceof Error ? err.message : err);
     res.status(401).json({
       error: 'Unable to verify authentication session due to a network error. Please try again.',
       code: 'AUTH_REQUIRED',

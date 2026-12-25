@@ -1439,7 +1439,7 @@ export function BulkOutreachView({
               </div>
             </div>
 
-            {/* Existing HRVerse HTML Email Template Selector */}
+            {/* Existing HRPilot HTML Email Template Selector */}
             {templates.length > 0 && (
               <div className="bg-indigo-50/60 border border-indigo-200 rounded-lg p-3.5 space-y-2.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2136,7 +2136,7 @@ export function BulkOutreachView({
                   className="mt-0.5 rounded border-amber-400 text-indigo-900"
                 />
                 <span>
-                  I confirm these {reviewBreakdown.eligible.length} recipient addresses are accurate, I have reviewed the sample personalized message, and I want HRVerse to submit these individual emails through my connected Gmail API.
+                  I confirm these {reviewBreakdown.eligible.length} recipient addresses are accurate, I have reviewed the sample personalized message, and I want HRPilot to submit these individual emails through my connected Gmail API.
                 </span>
               </label>
             </div>

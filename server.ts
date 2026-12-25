@@ -99,7 +99,7 @@ function handleGoogleError(res: Response, err: unknown, fallback: string) {
   const googleReason = (err as { googleReason?: string })?.googleReason || '';
   const lower = message.toLowerCase();
 
-  console.error('[HRVerse Google API Error]', { statusCode, googleReason, message });
+  console.error('[HRPilot Google API Error]', { statusCode, googleReason, message });
 
   if (
     lower.includes('has not been used in project') ||
@@ -212,7 +212,7 @@ const followUpSchema = z.object({
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
-    service: 'HRVerse',
+    service: 'HRPilot',
     databaseProvider: 'google_sheets',
     spreadsheetTitle: SPREADSHEET_TITLE,
     storageProvider: 'google_drive',
@@ -1878,11 +1878,11 @@ async function start() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`HRVerse server running on http://0.0.0.0:${port}`);
+    console.log(`HRPilot server running on http://0.0.0.0:${port}`);
   });
 }
 
 start().catch((err) => {
-  console.error('Failed to start HRVerse server:', err);
+  console.error('Failed to start HRPilot server:', err);
   process.exit(1);
 });

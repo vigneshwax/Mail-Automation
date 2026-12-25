@@ -319,7 +319,7 @@ export function DashboardView({
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
           <h2 className="text-lg font-semibold text-slate-900">No job applications recorded yet</h2>
           <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
-            Every statistic, chart, and report in HRVerse is computed strictly from your real saved
+            Every statistic, chart, and report in HRPilot is computed strictly from your real saved
             records. Start by submitting an application or extracting details from a job description
             or recruitment poster.
           </p>

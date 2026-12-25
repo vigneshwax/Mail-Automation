@@ -149,7 +149,7 @@ export function IntegrationsView({
               </p>
               <p>Spreadsheet: {integrations.spreadsheetTitle}</p>
               <p>
-                Worksheets: 13 structured tabs (Core HRVerse, Monthly_Reports, Bulk_Email_Contacts, Bulk_Email_Campaigns, Bulk_Email_Logs)
+                Worksheets: 13 structured tabs (Core HRPilot, Monthly_Reports, Bulk_Email_Contacts, Bulk_Email_Campaigns, Bulk_Email_Logs)
               </p>
               {integrations.spreadsheetId && (
                 <p className="font-mono text-[11px] text-slate-500 break-all">
@@ -346,7 +346,7 @@ export function IntegrationsView({
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
         <h2 className="text-sm font-semibold text-slate-900">Self-Hosted &amp; Scheduled Follow-Up Setup</h2>
         <p className="text-xs text-slate-600 leading-relaxed">
-          HRVerse runs directly on Google Sheets, Google Drive, and Gmail APIs with zero Supabase or AI API dependencies.
+          HRPilot runs directly on Google Sheets, Google Drive, and Gmail APIs with zero Supabase or AI API dependencies.
           If you want automated daily overdue follow-up notifications when the app is closed, install the Apps Script time-driven
           trigger in <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">/apps-script/followUpTrigger.gs</code> inside your
           HRVerse Database spreadsheet. Full setup instructions are available in{' '}
@@ -357,7 +357,7 @@ export function IntegrationsView({
       <ConfirmActionModal
         open={confirmDisconnect}
         title="Disconnect Google & sign out?"
-        description="This clears your in-memory Google access token (Sheets, Drive, and Gmail) and signs you out of HRVerse."
+        description="This clears your in-memory Google access token (Sheets, Drive, and Gmail) and signs you out of HRPilot."
         confirmLabel="Disconnect"
         destructive
         onCancel={() => setConfirmDisconnect(false)}

@@ -26,7 +26,7 @@ function triggerDownload(blob: Blob, filename: string) {
   URL.revokeObjectURL(url);
 }
 
-export function exportApplicationsCsv(applications: JobApplication[], label = 'hrverse-applications') {
+export function exportApplicationsCsv(applications: JobApplication[], label = 'hrpilot-applications') {
   const headers = [
     'Company',
     'Recruiter',
@@ -71,7 +71,7 @@ export function exportApplicationsCsv(applications: JobApplication[], label = 'h
   );
 }
 
-export function exportApplicationsExcelXml(applications: JobApplication[], label = 'hrverse-applications') {
+export function exportApplicationsExcelXml(applications: JobApplication[], label = 'hrpilot-applications') {
   const headers = [
     'Company',
     'Recruiter',
@@ -125,7 +125,7 @@ export function exportApplicationsExcelXml(applications: JobApplication[], label
   );
 }
 
-export function exportApplicationsPdf(applications: JobApplication[], title = 'HRVerse Application Report') {
+export function exportApplicationsPdf(applications: JobApplication[], title = 'HRPilot Application Report') {
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
@@ -171,5 +171,5 @@ export function exportApplicationsPdf(applications: JobApplication[], title = 'H
     alternateRowStyles: { fillColor: [248, 250, 252] },
   });
 
-  doc.save(`hrverse-report-${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`hrpilot-report-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
