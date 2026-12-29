@@ -1,6 +1,6 @@
 // Opaque site access token is held strictly in JS memory (never localStorage or sessionStorage).
 export const DEFAULT_SPREADSHEET_ID = '1m30kb36m43ZxoBLp28kGOVPC0Cipk4ehySria6EYdS0';
-export const DEFAULT_DRIVE_FOLDER_ID = '1ipRzYMqr108Obx5nsoeM0VxIBeYdlwEG';
+export const DEFAULT_DRIVE_FOLDER_ID = '1vxLTheS3LTSVhlDooQQngO2knQ9Rjx5T';
 
 let cachedSiteToken: string | null = null;
 let cachedPersistentSheets = false;

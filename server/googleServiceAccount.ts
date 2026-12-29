@@ -20,67 +20,23 @@ function base64UrlEncode(input: Buffer | string): string {
   return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function parseServiceAccountJson(raw: string): ServiceAccountCreds | null {
-  let candidate = raw.trim();
-  if (!candidate) return null;
-
-  const tryParse = (input: string): unknown | undefined => {
-    try {
-      let result = JSON.parse(input) as unknown;
-      if (typeof result === 'string') {
-        result = JSON.parse(result) as unknown;
-      }
-      return result;
-    } catch {
-      return undefined;
-    }
-  };
-
-  let parsed = tryParse(candidate);
-
-  // Strip accidental matching outer quotes from env var UIs
-  if (
-    parsed === undefined &&
-    ((candidate.startsWith('"') && candidate.endsWith('"')) ||
-      (candidate.startsWith("'") && candidate.endsWith("'")))
-  ) {
-    candidate = candidate.slice(1, -1).trim();
-    parsed = tryParse(candidate);
-  }
-
-  // Support base64-encoded JSON if pasted without leading '{'
-  if (parsed === undefined && !candidate.startsWith('{')) {
-    try {
-      const decoded = Buffer.from(candidate, 'base64').toString('utf8').trim();
-      if (decoded.startsWith('{')) {
-        parsed = tryParse(decoded);
-      }
-    } catch {
-      // fall through to invalid format logging
-    }
-  }
-
-  if (parsed === undefined) {
-    console.error('[HRPilot ServiceAccount] Invalid GOOGLE_SERVICE_ACCOUNT_JSON format.');
-    return null;
-  }
-
-  const obj = parsed as { client_email?: string; private_key?: string };
-  const clientEmail = String(obj?.client_email || '').trim();
-  const privateKey = String(obj?.private_key || '').replace(/\\n/g, '\n').trim();
-  if (clientEmail && privateKey.includes('PRIVATE KEY')) {
-    return { clientEmail, privateKey };
-  }
-
-  console.error(
-    '[HRPilot ServiceAccount] GOOGLE_SERVICE_ACCOUNT_JSON is missing client_email or private_key.'
-  );
-  return null;
-}
-
 function loadServiceAccountCreds(): ServiceAccountCreds | null {
-  const rawJson = process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '';
-  return parseServiceAccountJson(rawJson);
+  const rawJson = (process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson) as { client_email?: string; private_key?: string };
+      const clientEmail = String(parsed.client_email || '').trim();
+      const privateKey = String(parsed.private_key || '').replace(/\\n/g, '\n').trim();
+      if (clientEmail && privateKey.includes('PRIVATE KEY')) {
+        return { clientEmail, privateKey };
+      }
+    } catch {
+      console.error('[HRPilot ServiceAccount] Invalid GOOGLE_SERVICE_ACCOUNT_JSON format.');
+      return null;
+    }
+  }
+
+  return null;
 }
 
 export function isServiceAccountConfigured(): boolean {

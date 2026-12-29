@@ -63,7 +63,7 @@ export async function findOrCreateFolder(
   const escaped = sanitizeDriveQueryLiteral(folderName);
   const parentClause = parentId ? ` and '${sanitizeDriveQueryLiteral(parentId)}' in parents` : '';
   const q = `name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false${parentClause}`;
-  const searchUrl = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+  const searchUrl = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`;
 
   const found = await driveJson<{ files?: Array<{ id: string; name: string }> }>(
     searchUrl,
@@ -73,18 +73,14 @@ export async function findOrCreateFolder(
     return found.files[0].id;
   }
 
-  const created = await driveJson<{ id: string }>(
-    `${DRIVE_API}/files?fields=id&supportsAllDrives=true`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        name: folderName,
-        mimeType: 'application/vnd.google-apps.folder',
-        ...(parentId ? { parents: [parentId] } : {}),
-      }),
-    }
-  );
+  const created = await driveJson<{ id: string }>(`${DRIVE_API}/files?fields=id`, accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: folderName,
+      mimeType: 'application/vnd.google-apps.folder',
+      ...(parentId ? { parents: [parentId] } : {}),
+    }),
+  });
   if (!created?.id) throw new Error(`Failed to create Drive folder "${folderName}".`);
   return created.id;
 }
@@ -99,7 +95,7 @@ export function clearDriveFolderCacheForUser(userId: string) {
   folderCache.delete(userId);
 }
 
-export const DEFAULT_DRIVE_ROOT_FOLDER_ID = '1ipRzYMqr108Obx5nsoeM0VxIBeYdlwEG';
+export const DEFAULT_DRIVE_ROOT_FOLDER_ID = '1vxLTheS3LTSVhlDooQQngO2knQ9Rjx5T';
 
 export function getConfiguredDriveRootFolderId(): string {
   return (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim() || DEFAULT_DRIVE_ROOT_FOLDER_ID;
@@ -108,19 +104,9 @@ export function getConfiguredDriveRootFolderId(): string {
 export async function checkDriveFolderAccess(
   accessToken: string,
   folderId: string
-): Promise<{
-  id: string;
-  name: string;
-  trashed: boolean;
-  capabilities?: { canAddChildren?: boolean; canEdit?: boolean };
-}> {
-  return driveJson<{
-    id: string;
-    name: string;
-    trashed: boolean;
-    capabilities?: { canAddChildren?: boolean; canEdit?: boolean };
-  }>(
-    `${DRIVE_API}/files/${encodeURIComponent(folderId)}?fields=id,name,trashed,capabilities(canAddChildren,canEdit)&supportsAllDrives=true`,
+): Promise<{ id: string; name: string; trashed: boolean }> {
+  return driveJson<{ id: string; name: string; trashed: boolean }>(
+    `${DRIVE_API}/files/${encodeURIComponent(folderId)}?fields=id,name,trashed&supportsAllDrives=true`,
     accessToken
   );
 }
@@ -160,7 +146,7 @@ export async function findSpreadsheetByName(
   const parentClause = parentId ? ` and '${sanitizeDriveQueryLiteral(parentId)}' in parents` : '';
   const q = `name = '${escaped}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false${parentClause}`;
   const res = await driveJson<{ files?: Array<{ id: string; name: string }> }>(
-    `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=5`,
     accessToken
   );
   return res.files?.[0]?.id ?? null;
@@ -172,13 +158,13 @@ export async function moveFileToFolder(
   folderId: string
 ): Promise<void> {
   const meta = await driveJson<{ parents?: string[] }>(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=parents&supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=parents`,
     accessToken
   );
   const previousParents = (meta.parents ?? []).filter((p) => p !== folderId).join(',');
   const removeQuery = previousParents ? `&removeParents=${encodeURIComponent(previousParents)}` : '';
   await driveJson(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(folderId)}${removeQuery}&supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?addParents=${encodeURIComponent(folderId)}${removeQuery}`,
     accessToken,
     { method: 'PATCH', body: JSON.stringify({}) }
   );
@@ -215,7 +201,7 @@ export async function uploadPrivateDriveFile(
   ]);
 
   const res = await fetch(
-    `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id,name,mimeType,size&supportsAllDrives=true`,
+    `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id,name,mimeType,size`,
     {
       method: 'POST',
       headers: {
@@ -248,7 +234,7 @@ export async function downloadPrivateDriveFile(
   fileId: string
 ): Promise<Buffer> {
   const res = await fetch(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?alt=media`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
     }
@@ -270,7 +256,7 @@ export async function renamePrivateDriveFile(
   newName: string
 ): Promise<DriveFileMeta> {
   return driveJson<DriveFileMeta>(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size&supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size`,
     accessToken,
     {
       method: 'PATCH',
@@ -284,7 +270,7 @@ export async function deletePrivateDriveFile(
   fileId: string
 ): Promise<void> {
   await driveJson<void>(
-    `${DRIVE_API}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
+    `${DRIVE_API}/files/${encodeURIComponent(fileId)}`,
     accessToken,
     { method: 'DELETE' }
   );
