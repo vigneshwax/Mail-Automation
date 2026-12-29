@@ -815,6 +815,8 @@ app.post('/api/integrations/test-connection', requireAuth, async (req: AuthedReq
 
   let driveOk = false;
   let driveName = '';
+  let driveCanAddChildren: boolean | null = null;
+  let driveCanEdit: boolean | null = null;
   let driveError: string | null = null;
 
   try {
@@ -833,6 +835,14 @@ app.post('/api/integrations/test-connection', requireAuth, async (req: AuthedReq
     } else {
       driveOk = true;
       driveName = folderMeta.name;
+      driveCanAddChildren =
+        typeof folderMeta.capabilities?.canAddChildren === 'boolean'
+          ? folderMeta.capabilities.canAddChildren
+          : null;
+      driveCanEdit =
+        typeof folderMeta.capabilities?.canEdit === 'boolean'
+          ? folderMeta.capabilities.canEdit
+          : null;
     }
   } catch (err) {
     driveError = err instanceof Error ? err.message : 'Unable to read the bound Google Drive folder.';
@@ -852,6 +862,8 @@ app.post('/api/integrations/test-connection', requireAuth, async (req: AuthedReq
       ok: driveOk,
       folderId: driveFolderId,
       name: driveName,
+      canAddChildren: driveCanAddChildren,
+      canEdit: driveCanEdit,
       error: driveError,
     },
   });

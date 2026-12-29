@@ -37,6 +37,8 @@ interface ConnectionTestResult {
     ok: boolean;
     folderId: string;
     name: string;
+    canAddChildren?: boolean | null;
+    canEdit?: boolean | null;
     error: string | null;
   };
 }
@@ -371,6 +373,11 @@ export function IntegrationsView({
               <p className="font-mono text-[11px] text-slate-600 break-all">
                 {testResult.drive.folderId}
               </p>
+              {testResult.drive.ok && typeof testResult.drive.canAddChildren === 'boolean' && (
+                <p className={testResult.drive.canAddChildren ? 'text-emerald-700' : 'text-amber-800'}>
+                  Upload permission: {testResult.drive.canAddChildren ? 'Allowed' : 'Read-only (share as Editor)'}
+                </p>
+              )}
               {testResult.drive.error && (
                 <p className="text-amber-800 leading-relaxed">{testResult.drive.error}</p>
               )}
