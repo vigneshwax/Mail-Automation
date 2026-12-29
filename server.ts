@@ -4,8 +4,30 @@ import fs from 'fs';
 import path from 'path';
 import express, { type Response } from 'express';
 import { z } from 'zod';
-import { requireAuth, rateLimit, type AuthedRequest } from './server/auth.ts';
+import { requireAuth as requireFirebaseAuth, rateLimit, type AuthedRequest } from './server/auth.ts';
 import { sendViaGmailApi, createGmailDraft, updateGmailDraft, sendGmailDraft } from './server/gmail.ts';
+import {
+  enqueueSmtpSend,
+  getCachedIdempotentSend,
+  getInFlightIdempotentSend,
+  getPublicSmtpConfig,
+  isSmtpConfigured,
+} from './server/smtp.ts';
+import {
+  getServiceAccountAccessToken,
+  getServiceAccountEmail,
+  getServiceAccountUser,
+  isServiceAccountConfigured,
+} from './server/googleServiceAccount.ts';
+import {
+  attemptSiteUnlock,
+  getLockStatus,
+  isValidSiteSession,
+  needsFirstRunSetup,
+  requireSiteAccess,
+  revokeSiteSession,
+  setupFirstRunPassword,
+} from './server/siteAccess.ts';
 import {
   addNotification,
   addWorkflowLog,
@@ -41,7 +63,16 @@ import {
   updateBulkCampaign,
   updateBulkContact,
 } from './server/bulkStore.ts';
-import { SPREADSHEET_TITLE, syncAndVerifyHrverseSchema } from './server/googleSheets.ts';
+import {
+  checkSpreadsheetAccess,
+  getConfiguredSpreadsheetId,
+  SPREADSHEET_TITLE,
+  syncAndVerifyHrverseSchema,
+} from './server/googleSheets.ts';
+import {
+  checkDriveFolderAccess,
+  getConfiguredDriveRootFolderId,
+} from './server/googleDrive.ts';
 import {
   createSystemTemplates,
   escapeHtml,
@@ -72,13 +103,50 @@ app.use((_req, res, next) => {
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const PDF_MIME = 'application/pdf';
 
-function extractGoogleToken(req: AuthedRequest): string {
+interface WorkspaceRequest extends AuthedRequest {
+  serviceAccountToken?: string;
+}
+
+function extractClientGoogleToken(req: AuthedRequest): string {
   return String(
     req.headers['x-hrverse-workspace-token'] ??
       req.headers['x-workspace-access-token'] ??
       req.headers['x-gmail-access-token'] ??
       ''
   ).trim();
+}
+
+function extractGoogleToken(req: AuthedRequest): string {
+  const clientToken = extractClientGoogleToken(req);
+  if (clientToken) return clientToken;
+  return String((req as WorkspaceRequest).serviceAccountToken ?? '').trim();
+}
+
+function isUsingServiceAccount(req: AuthedRequest): boolean {
+  return !extractClientGoogleToken(req) && Boolean((req as WorkspaceRequest).serviceAccountToken);
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: express.NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    requireFirebaseAuth(req, res, next);
+    return;
+  }
+
+  if (isServiceAccountConfigured()) {
+    try {
+      const token = await getServiceAccountAccessToken();
+      req.user = getServiceAccountUser();
+      (req as WorkspaceRequest).serviceAccountToken = token;
+      next();
+      return;
+    } catch (err) {
+      handleGoogleError(res, err, 'Failed to authenticate persistent Google Sheets/Drive connection.');
+      return;
+    }
+  }
+
+  requireFirebaseAuth(req, res, next);
 }
 
 function requireGoogleToken(req: AuthedRequest, res: Response): string | null {
@@ -216,7 +284,486 @@ app.get('/api/health', (_req, res) => {
     databaseProvider: 'google_sheets',
     spreadsheetTitle: SPREADSHEET_TITLE,
     storageProvider: 'google_drive',
+    directSendConfigured: isSmtpConfigured(),
   });
+});
+
+// Site-wide password gate endpoints (open)
+app.get('/api/site-auth/status', (req, res) => {
+  res.json({
+    unlocked: isValidSiteSession(req),
+    needsSetup: needsFirstRunSetup(),
+    ...getLockStatus(req),
+  });
+});
+
+app.post('/api/site-auth/setup', rateLimit(10, 15 * 60_000), (req, res) => {
+  try {
+    const parsed = z
+      .object({
+        password: z.string().min(4, 'Password must be at least 4 characters.').max(128),
+      })
+      .parse(req.body);
+    const setupRes = setupFirstRunPassword(parsed.password);
+    if (!setupRes.ok) {
+      res.status(409).json({ error: setupRes.error });
+      return;
+    }
+    const unlockRes = attemptSiteUnlock(req, parsed.password);
+    if (!unlockRes.ok) {
+      res.status(unlockRes.status).json(unlockRes);
+      return;
+    }
+    res.json({
+      ok: true,
+      token: unlockRes.token,
+      expiresInSeconds: unlockRes.expiresInSeconds,
+    });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid password.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to configure password.' });
+  }
+});
+
+app.post('/api/site-auth/unlock', rateLimit(30, 15 * 60_000), (req, res) => {
+  if (needsFirstRunSetup()) {
+    res.status(409).json({
+      error: 'No site password is set yet. Please complete first-run password setup.',
+      code: 'SETUP_REQUIRED',
+    });
+    return;
+  }
+  const password = String(req.body?.password ?? '');
+  const result = attemptSiteUnlock(req, password);
+  if (!result.ok) {
+    if (result.retryAfterSeconds > 0) {
+      res.setHeader('Retry-After', String(result.retryAfterSeconds));
+    }
+    res.status(result.status).json(result);
+    return;
+  }
+  res.json({
+    ok: true,
+    token: result.token,
+    expiresInSeconds: result.expiresInSeconds,
+  });
+});
+
+app.post('/api/site-auth/logout', (req, res) => {
+  revokeSiteSession(req);
+  res.json({ ok: true });
+});
+
+// Require verified site password token for ALL remaining /api/* routes
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health' || req.path.startsWith('/site-auth/')) {
+    next();
+    return;
+  }
+  requireSiteAccess(req, res, next);
+});
+
+// Public direct-send configuration (strictly non-secret display metadata)
+app.get('/api/public/config', (_req, res) => {
+  res.json({
+    ...getPublicSmtpConfig(),
+    persistentSheetsConfigured: isServiceAccountConfigured(),
+    serviceAccountEmail: getServiceAccountEmail(),
+    defaultSpreadsheetId: getConfiguredSpreadsheetId(),
+    defaultDriveFolderId: getConfiguredDriveRootFolderId(),
+  });
+});
+
+// Public no-login direct application email send (server-side Gmail SMTP)
+const publicSendSchema = z.object({
+  salutation: z.enum(['', 'Mr', 'Ms']).default(''),
+  recruiter_name: z.string().trim().min(1, 'Recruiter name is required.').max(120),
+  company_name: z.string().trim().min(1, 'Company name is required.').max(140),
+  job_role: z.string().trim().min(1, 'Job role is required.').max(140),
+  recruiter_email: z.string().trim().email('Enter a valid recruiter email address.').max(180),
+  recruiter_phone: z.string().max(40).default(''),
+  company_location: z.string().max(140).default(''),
+  job_source: safeUrlSchema.default(''),
+  company_website: safeUrlSchema.default(''),
+  template_category: z.enum(TEMPLATE_CATEGORIES as [string, ...string[]]).default('HR Executive'),
+  subject_override: z.string().max(240).optional(),
+  idempotency_key: z.string().min(6).max(120),
+  confirmed: z.literal(true, {
+    message: 'Please confirm before sending the email.',
+  }),
+  website_confirm: z.string().max(200).optional(), // honeypot anti-bot field
+  attachment: z
+    .object({
+      file_name: z.string().min(1).max(160),
+      content_base64: z.string().min(10).max(8 * 1024 * 1024),
+    })
+    .nullable()
+    .optional(),
+});
+
+app.post('/api/public/send-application', rateLimit(5, 15 * 60_000), async (req, res) => {
+  try {
+    const parsed = publicSendSchema.parse(req.body);
+
+    // Silent honeypot drop for automated bots
+    if (parsed.website_confirm && parsed.website_confirm.trim() !== '') {
+      res.status(200).json({ ok: true, skipped: true, messageId: null });
+      return;
+    }
+
+    if (!isSmtpConfigured()) {
+      res.status(503).json({
+        error:
+          'Direct email sending is not configured yet. Please add SMTP_USER and SMTP_PASS (Gmail App Password) in Settings → Secrets.',
+        code: 'SMTP_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const cached = getCachedIdempotentSend(parsed.idempotency_key);
+    if (cached) {
+      res.status(200).json({
+        ok: true,
+        duplicatePrevented: true,
+        ...cached,
+        queuedCount: getPublicSmtpConfig().queuedCount,
+      });
+      return;
+    }
+
+    const inFlight = getInFlightIdempotentSend(parsed.idempotency_key);
+    if (inFlight) {
+      const result = await inFlight;
+      res.status(200).json({
+        ok: true,
+        duplicatePrevented: true,
+        ...result,
+        queuedCount: getPublicSmtpConfig().queuedCount,
+      });
+      return;
+    }
+
+    let attachment: { filename: string; mimeType: string; content: Buffer } | null = null;
+    if (parsed.attachment) {
+      const lowerName = parsed.attachment.file_name.toLowerCase();
+      const isPdf = lowerName.endsWith('.pdf');
+      const isDocx = lowerName.endsWith('.docx');
+      if (!isPdf && !isDocx) {
+        res.status(400).json({ error: 'Only PDF and DOCX resume attachments are accepted.' });
+        return;
+      }
+
+      const base64Clean = parsed.attachment.content_base64.includes(',')
+        ? parsed.attachment.content_base64.split(',')[1]
+        : parsed.attachment.content_base64;
+      const buffer = Buffer.from(base64Clean, 'base64');
+
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Attachment must be between 1 byte and 5 MB.' });
+        return;
+      }
+      if (isPdf && buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).json({ error: 'Uploaded PDF file signature is invalid.' });
+        return;
+      }
+      if (
+        isDocx &&
+        !(buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04)
+      ) {
+        res.status(400).json({ error: 'Uploaded DOCX file signature is invalid.' });
+        return;
+      }
+
+      attachment = {
+        filename: parsed.attachment.file_name,
+        mimeType: isDocx ? DOCX_MIME : PDF_MIME,
+        content: buffer,
+      };
+    }
+
+    // Always render from trusted server-side system templates so public callers cannot inject raw HTML
+    const smtpConfig = getPublicSmtpConfig();
+    const systemTemplates = createSystemTemplates('public');
+    const selectedTemplate =
+      systemTemplates.find((t) => t.category === parsed.template_category) ?? systemTemplates[0];
+
+    const context = {
+      SALUTATION: parsed.salutation,
+      RECRUITER_NAME: parsed.recruiter_name,
+      COMPANY_NAME: parsed.company_name,
+      JOB_ROLE: parsed.job_role,
+      CANDIDATE_NAME: smtpConfig.candidateName || smtpConfig.fromName || 'Candidate',
+      PHONE: smtpConfig.candidatePhone || '',
+      EMAIL: smtpConfig.senderEmail,
+      COMPANY_LOCATION: parsed.company_location,
+      JOB_SOURCE: parsed.job_source || parsed.company_website,
+    };
+
+    const subject = renderSubject(
+      parsed.subject_override?.trim() || selectedTemplate.subject_template,
+      context
+    );
+    const htmlBody = renderEmailHtml(selectedTemplate.html_body, context);
+
+    const result = await enqueueSmtpSend(
+      {
+        toEmail: parsed.recruiter_email.toLowerCase(),
+        subject,
+        htmlBody,
+        attachment,
+      },
+      parsed.idempotency_key
+    );
+
+    res.json({
+      ok: true,
+      duplicatePrevented: false,
+      ...result,
+      queuedCount: getPublicSmtpConfig().queuedCount,
+    });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid form submission.' });
+      return;
+    }
+    const statusCode = (err as { statusCode?: number })?.statusCode;
+    const code = (err as { code?: string })?.code;
+    const message = err instanceof Error ? err.message : 'Failed to send email.';
+    console.error('[HRPilot SMTP Error]', { statusCode, code, message });
+    res.status(statusCode && statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+      error: message,
+      code: code || 'SMTP_SEND_FAILED',
+    });
+  }
+});
+
+// Public no-login test email preview via queued SMTP
+app.post('/api/public/send-test', rateLimit(5, 15 * 60_000), async (req, res) => {
+  try {
+    const parsed = z
+      .object({
+        to_email: z.string().trim().email('Enter a valid recipient email address.').max(180),
+        subject: z.string().trim().min(1, 'Subject is required.').max(240),
+        html_body: z.string().min(1, 'Email body is required.').max(49000),
+        confirmed: z.literal(true, {
+          message: 'Explicit confirmation is required before sending a test email.',
+        }),
+      })
+      .parse(req.body);
+
+    const result = await enqueueSmtpSend(
+      {
+        toEmail: parsed.to_email.toLowerCase(),
+        subject: `[Test] ${parsed.subject.replace(/[\r\n]+/g, ' ').trim()}`,
+        htmlBody: sanitizeEmailHtml(parsed.html_body),
+      },
+      `pub_test_${Date.now()}_${parsed.to_email.toLowerCase()}`
+    );
+
+    res.json({
+      ok: true,
+      gmailMessageId: result.messageId,
+      senderEmail: result.senderEmail,
+      sentAt: result.sentAt,
+      attempts: result.attempts,
+    });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid test email payload.' });
+      return;
+    }
+    const statusCode = (err as { statusCode?: number })?.statusCode;
+    const code = (err as { code?: string })?.code;
+    const message = err instanceof Error ? err.message : 'Test email failed.';
+    res.status(statusCode && statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+      error: message,
+      code: code || 'SMTP_SEND_FAILED',
+    });
+  }
+});
+
+// Public no-login queued bulk outreach send (individual SMTP messages, never exposing recipient list)
+const publicBulkSendSchema = z.object({
+  campaign_id: z.string().min(1).max(120),
+  subject: z.string().trim().min(1, 'Email subject is required.').max(300),
+  html_body: z.string().min(1, 'Email body is required.').max(100_000),
+  sender_name: z.string().max(140).optional(),
+  sender_phone: z.string().max(40).optional(),
+  job_role: z.string().max(140).optional(),
+  include_signature: z.boolean().optional(),
+  signature: z.string().max(2000).optional(),
+  include_opt_out: z.boolean().optional(),
+  confirmed: z.literal(true, {
+    message: 'Explicit confirmation is required before sending bulk emails.',
+  }),
+  attachment: z
+    .object({
+      file_name: z.string().min(1).max(160),
+      content_base64: z.string().min(10).max(8 * 1024 * 1024),
+    })
+    .nullable()
+    .optional(),
+  recipients: z
+    .array(
+      z.object({
+        contact_id: z.string().min(1).max(120),
+        company_name: z.string().max(180).default(''),
+        company_sector: z.string().max(140).default(''),
+        email_address: z.string().max(200).default(''),
+      })
+    )
+    .min(1, 'Select at least one recipient.')
+    .max(25, 'Send up to 25 recipients per batch in no-login mode.'),
+});
+
+app.post('/api/public/send-bulk', rateLimit(5, 15 * 60_000), async (req, res) => {
+  try {
+    const parsed = publicBulkSendSchema.parse(req.body);
+    if (!isSmtpConfigured()) {
+      res.status(503).json({
+        error:
+          'Direct email sending is not configured yet. Please add SMTP_USER and SMTP_PASS (Gmail App Password) in Settings → Secrets.',
+        code: 'SMTP_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    let attachment: { filename: string; mimeType: string; content: Buffer } | null = null;
+    if (parsed.attachment) {
+      const lowerName = parsed.attachment.file_name.toLowerCase();
+      const isPdf = lowerName.endsWith('.pdf');
+      const isDocx = lowerName.endsWith('.docx');
+      if (!isPdf && !isDocx) {
+        res.status(400).json({ error: 'Only PDF and DOCX resume attachments are accepted.' });
+        return;
+      }
+      const base64Clean = parsed.attachment.content_base64.includes(',')
+        ? parsed.attachment.content_base64.split(',')[1]
+        : parsed.attachment.content_base64;
+      const buffer = Buffer.from(base64Clean, 'base64');
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Attachment must be between 1 byte and 5 MB.' });
+        return;
+      }
+      if (isPdf && buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        res.status(400).json({ error: 'Uploaded PDF file signature is invalid.' });
+        return;
+      }
+      if (
+        isDocx &&
+        !(buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04)
+      ) {
+        res.status(400).json({ error: 'Uploaded DOCX file signature is invalid.' });
+        return;
+      }
+      attachment = {
+        filename: parsed.attachment.file_name,
+        mimeType: isDocx ? DOCX_MIME : PDF_MIME,
+        content: buffer,
+      };
+    }
+
+    const smtpConfig = getPublicSmtpConfig();
+    const senderEmail = smtpConfig.senderEmail;
+    const senderName = parsed.sender_name?.trim() || smtpConfig.candidateName || smtpConfig.fromName;
+
+    const results: Array<{
+      contact_id: string;
+      company_name: string;
+      email_address: string;
+      status: 'Sent' | 'Skipped' | 'Failed';
+      gmail_message_id: string | null;
+      message: string;
+    }> = [];
+
+    for (const contact of parsed.recipients) {
+      const cleanEmail = contact.email_address.trim().toLowerCase();
+      if (!BULK_EMAIL_RE.test(cleanEmail)) {
+        results.push({
+          contact_id: contact.contact_id,
+          company_name: contact.company_name,
+          email_address: cleanEmail,
+          status: 'Failed',
+          gmail_message_id: null,
+          message: `Invalid email address: ${cleanEmail || '(empty)'}`,
+        });
+        continue;
+      }
+
+      const subject = renderBulkSubject(parsed.subject, {
+        company_name: contact.company_name,
+        company_sector: contact.company_sector,
+        contact_email: cleanEmail,
+        sender_name: senderName,
+        sender_email: senderEmail,
+        sender_phone: parsed.sender_phone || smtpConfig.candidatePhone || '',
+        job_role: parsed.job_role || '',
+      });
+      const htmlBody = buildBulkEmailHtml({
+        rawHtml: parsed.html_body,
+        companyName: contact.company_name,
+        companySector: contact.company_sector,
+        contactEmail: cleanEmail,
+        senderName,
+        senderEmail,
+        senderPhone: parsed.sender_phone || smtpConfig.candidatePhone || '',
+        jobRole: parsed.job_role || '',
+        includeSignature: parsed.include_signature,
+        signature: parsed.signature,
+        includeOptOut: parsed.include_opt_out,
+      });
+
+      try {
+        const sendResult = await enqueueSmtpSend(
+          {
+            toEmail: cleanEmail,
+            subject,
+            htmlBody,
+            attachment,
+          },
+          `bulk_${parsed.campaign_id}_${contact.contact_id}`
+        );
+        results.push({
+          contact_id: contact.contact_id,
+          company_name: contact.company_name,
+          email_address: cleanEmail,
+          status: 'Sent',
+          gmail_message_id: sendResult.messageId,
+          message:
+            sendResult.attempts > 1
+              ? `Accepted by Gmail SMTP on attempt ${sendResult.attempts}.`
+              : 'Accepted by Gmail SMTP.',
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'SMTP send failed.';
+        results.push({
+          contact_id: contact.contact_id,
+          company_name: contact.company_name,
+          email_address: cleanEmail,
+          status: 'Failed',
+          gmail_message_id: null,
+          message: msg,
+        });
+      }
+    }
+
+    res.json({ ok: true, senderEmail, results });
+  } catch (err) {
+    if (err instanceof z.ZodError) {
+      res.status(400).json({ error: err.issues[0]?.message ?? 'Invalid bulk send payload.' });
+      return;
+    }
+    const statusCode = (err as { statusCode?: number })?.statusCode;
+    const code = (err as { code?: string })?.code;
+    const message = err instanceof Error ? err.message : 'Bulk email send failed.';
+    res.status(statusCode && statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({
+      error: message,
+      code: code || 'SMTP_SEND_FAILED',
+    });
+  }
 });
 
 // Bootstrap entire authenticated user workspace from Google Sheets
@@ -225,6 +772,11 @@ app.get('/api/bootstrap', requireAuth, async (req: AuthedRequest, res) => {
   if (!token) return;
   try {
     const data = await ensureUserWorkspace(req.user!, token);
+    if (isUsingServiceAccount(req)) {
+      const smtp = getPublicSmtpConfig();
+      data.integrations.gmailConnected = smtp.directSendConfigured;
+      data.integrations.gmailEmail = smtp.senderEmail;
+    }
     res.json(data);
   } catch (err) {
     handleGoogleError(res, err, 'Failed to load workspace from Google Sheets.');
@@ -237,10 +789,72 @@ app.get('/api/integrations/status', requireAuth, async (req: AuthedRequest, res)
   if (!token) return;
   try {
     const status = await checkGoogleIntegrationStatus(req.user!.uid, token, req.user!.email);
+    if (isUsingServiceAccount(req)) {
+      const smtp = getPublicSmtpConfig();
+      status.gmailConnected = smtp.directSendConfigured;
+      status.gmailEmail = smtp.senderEmail;
+    }
     res.json(status);
   } catch (err) {
     handleGoogleError(res, err, 'Integration check failed.');
   }
+});
+
+// Non-destructive live connection test against the bound Google Sheet & Drive folder
+app.post('/api/integrations/test-connection', requireAuth, async (req: AuthedRequest, res) => {
+  const token = requireGoogleToken(req, res);
+  if (!token) return;
+
+  const spreadsheetId = getConfiguredSpreadsheetId();
+  const driveFolderId = getConfiguredDriveRootFolderId();
+
+  let sheetsOk = false;
+  let sheetsTitle = SPREADSHEET_TITLE;
+  let sheetTabs: string[] = [];
+  let sheetsError: string | null = null;
+
+  let driveOk = false;
+  let driveName = '';
+  let driveError: string | null = null;
+
+  try {
+    const sheetMeta = await checkSpreadsheetAccess(token, spreadsheetId);
+    sheetsOk = true;
+    sheetsTitle = sheetMeta.title;
+    sheetTabs = sheetMeta.sheetTitles;
+  } catch (err) {
+    sheetsError = err instanceof Error ? err.message : 'Unable to read the bound Google Sheet.';
+  }
+
+  try {
+    const folderMeta = await checkDriveFolderAccess(token, driveFolderId);
+    if (folderMeta.trashed) {
+      driveError = 'The bound Google Drive folder is currently in Trash.';
+    } else {
+      driveOk = true;
+      driveName = folderMeta.name;
+    }
+  } catch (err) {
+    driveError = err instanceof Error ? err.message : 'Unable to read the bound Google Drive folder.';
+  }
+
+  res.json({
+    ok: sheetsOk && driveOk,
+    checkedAt: new Date().toISOString(),
+    sheets: {
+      ok: sheetsOk,
+      spreadsheetId,
+      title: sheetsTitle,
+      tabCount: sheetTabs.length,
+      error: sheetsError,
+    },
+    drive: {
+      ok: driveOk,
+      folderId: driveFolderId,
+      name: driveName,
+      error: driveError,
+    },
+  });
 });
 
 // Safe Google Sheets schema update, formatting, data validation & verification report
@@ -500,14 +1114,24 @@ app.post('/api/gmail/send', requireAuth, rateLimit(15, 60_000), async (req: Auth
       }
     }
 
-    const result = await sendViaGmailApi({
-      accessToken: googleToken,
-      fromEmail: req.user!.email,
-      toEmail: appRecord.recruiter_email,
-      subject: finalSubject,
-      htmlBody: finalHtml,
-      attachment,
-    });
+    const result = isUsingServiceAccount(req)
+      ? await enqueueSmtpSend(
+          {
+            toEmail: appRecord.recruiter_email,
+            subject: finalSubject,
+            htmlBody: finalHtml,
+            attachment,
+          },
+          appRecord.idempotency_key
+        ).then((r) => ({ messageId: r.messageId, threadId: null as string | null }))
+      : await sendViaGmailApi({
+          accessToken: googleToken,
+          fromEmail: req.user!.email,
+          toEmail: appRecord.recruiter_email,
+          subject: finalSubject,
+          htmlBody: finalHtml,
+          attachment,
+        });
 
     const sentAt = new Date().toISOString();
     const followUpDays = workspace.profile.default_follow_up_days || 5;
@@ -667,13 +1291,19 @@ app.post('/api/gmail/test', requireAuth, rateLimit(5, 60_000), async (req: Authe
       })
       .parse(req.body);
 
-    const result = await sendViaGmailApi({
-      accessToken: googleToken,
-      fromEmail: req.user!.email,
-      toEmail: parsed.to_email,
-      subject: `[Test] ${parsed.subject}`,
-      htmlBody: sanitizeEmailHtml(parsed.html_body),
-    });
+    const result = isUsingServiceAccount(req)
+      ? await enqueueSmtpSend({
+          toEmail: parsed.to_email,
+          subject: `[Test] ${parsed.subject}`,
+          htmlBody: sanitizeEmailHtml(parsed.html_body),
+        }).then((r) => ({ messageId: r.messageId, threadId: null as string | null }))
+      : await sendViaGmailApi({
+          accessToken: googleToken,
+          fromEmail: req.user!.email,
+          toEmail: parsed.to_email,
+          subject: `[Test] ${parsed.subject}`,
+          htmlBody: sanitizeEmailHtml(parsed.html_body),
+        });
 
     await saveEmailLog(req.user!.uid, googleToken, {
       application_id: null,
@@ -1435,7 +2065,9 @@ app.post('/api/bulk/drafts', requireAuth, rateLimit(10, 60_000), async (req: Aut
       try {
         const existingDraftId = priorDraftByContact.get(contact.contact_id);
         let draftResult;
-        if (existingDraftId) {
+        if (isUsingServiceAccount(req)) {
+          draftResult = { draftId: `sheet_draft_${contact.contact_id}`, messageId: null };
+        } else if (existingDraftId) {
           try {
             draftResult = await updateGmailDraft(existingDraftId, {
               accessToken: token,
@@ -1484,7 +2116,11 @@ app.post('/api/bulk/drafts', requireAuth, rateLimit(10, 60_000), async (req: Aut
           email_address: contact.email_address,
           status: 'Drafted',
           gmail_draft_id: draftResult.draftId,
-          message: existingDraftId ? 'Gmail draft updated.' : 'Gmail draft created.',
+          message: isUsingServiceAccount(req)
+            ? 'Saved in Google Sheets.'
+            : existingDraftId
+              ? 'Gmail draft updated.'
+              : 'Gmail draft created.',
         });
 
         newLogEntries.push({
@@ -1721,7 +2357,18 @@ app.post('/api/bulk/send', requireAuth, rateLimit(6, 60_000), async (req: Authed
       try {
         const existingDraftId = priorDraftByContact.get(contact.contact_id);
         let sendResult;
-        if (existingDraftId) {
+        if (isUsingServiceAccount(req)) {
+          const smtpResult = await enqueueSmtpSend(
+            {
+              toEmail: contact.email_address,
+              subject,
+              htmlBody,
+              attachment,
+            },
+            `bulk_${campaign.campaign_id}_${contact.contact_id}`
+          );
+          sendResult = { messageId: smtpResult.messageId, threadId: null };
+        } else if (existingDraftId) {
           try {
             await updateGmailDraft(existingDraftId, {
               accessToken: token,

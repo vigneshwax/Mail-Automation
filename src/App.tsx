@@ -15,6 +15,8 @@ import {
   Search,
   Plus,
   Mails,
+  LogIn,
+  Lock,
 } from 'lucide-react';
 import type {
   ExtractedJobDetails,
@@ -29,8 +31,15 @@ import {
   logout,
 } from './lib/auth.ts';
 import { apiRequest, ApiError } from './lib/api.ts';
-import { SignedOutLanding } from './components/SignedOutLanding.tsx';
 import { ToastBar, type ToastMessage } from './components/ToastBar.tsx';
+import { SitePasswordGate } from './components/SitePasswordGate.tsx';
+import {
+  clearSiteAccessToken,
+  getSiteAccessToken,
+  onSiteAccessRevoked,
+  setServerWorkspaceConfig,
+  siteAuthHeaders,
+} from './lib/siteAccessClient.ts';
 import { DashboardView } from './components/views/DashboardView.tsx';
 import { NewApplicationView } from './components/views/NewApplicationView.tsx';
 import { ApplicationTrackerView } from './components/views/ApplicationTrackerView.tsx';
@@ -52,12 +61,10 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof LayoutDashb
 ];
 
 export default function App() {
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [needsAuth, setNeedsAuth] = useState(true);
+  const [siteUnlocked, setSiteUnlocked] = useState<boolean>(() => Boolean(getSiteAccessToken()));
   const [user, setUser] = useState<User | null>(null);
   const [gmailTokenReady, setGmailTokenReady] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceBootstrap | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -84,18 +91,37 @@ export default function App() {
     setLoadingWorkspace(true);
     setWorkspaceError(null);
     try {
+      try {
+        const cfgRes = await fetch('/api/public/config', { headers: siteAuthHeaders() });
+        if (cfgRes.ok) {
+          const cfg = (await cfgRes.json()) as {
+            persistentSheetsConfigured?: boolean;
+            serviceAccountEmail?: string;
+            defaultSpreadsheetId?: string;
+            defaultDriveFolderId?: string;
+          };
+          setServerWorkspaceConfig(cfg);
+        }
+      } catch {
+        // continue with existing in-memory config
+      }
       const data = await apiRequest<WorkspaceBootstrap>('/api/bootstrap');
       setWorkspace(data);
       const token = await getAccessToken();
-      setGmailTokenReady(Boolean(token));
+      setGmailTokenReady(Boolean(token) || Boolean(data.integrations.gmailConnected));
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearCachedAccessToken();
-        setAuthNotice(err.message || 'Your Google sign-in session expired. Please sign in again.');
-        setNeedsAuth(true);
         setUser(null);
-        setWorkspace(null);
         setGmailTokenReady(false);
+        // Fall back smoothly to Direct Mode instead of locking the user out
+        try {
+          const localData = await apiRequest<WorkspaceBootstrap>('/api/bootstrap');
+          setWorkspace(localData);
+          setGmailTokenReady(Boolean(localData.integrations.gmailConnected));
+        } catch {
+          setWorkspaceError(err.message || 'Unable to load HRPilot workspace.');
+        }
         return;
       }
       setWorkspaceError(err instanceof Error ? err.message : 'Unable to load HRPilot workspace.');
@@ -109,36 +135,49 @@ export default function App() {
       (signedInUser) => {
         setUser(signedInUser);
         setGmailTokenReady(true);
-        setNeedsAuth(false);
-        setIsCheckingAuth(false);
       },
       () => {
         setUser(null);
-        setGmailTokenReady(false);
-        setNeedsAuth(true);
-        setWorkspace(null);
-        setIsCheckingAuth(false);
       }
     );
     return unsubscribe;
   }, []);
 
   useEffect(() => {
-    if (!needsAuth && user) {
-      loadWorkspace();
+    return onSiteAccessRevoked(() => {
+      setSiteUnlocked(false);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!siteUnlocked) return;
+    loadWorkspace();
+  }, [siteUnlocked, user, loadWorkspace]);
+
+  const handleLockSite = async () => {
+    try {
+      await fetch('/api/site-auth/logout', {
+        method: 'POST',
+        headers: siteAuthHeaders(),
+      });
+    } catch {
+      // ignore network error on lock
     }
-  }, [needsAuth, user, loadWorkspace]);
+    clearSiteAccessToken();
+    setSiteUnlocked(false);
+  };
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
-    setAuthNotice(null);
     try {
       const result = await googleSignIn();
       setUser(result.user);
       setGmailTokenReady(true);
-      setNeedsAuth(false);
+      setWorkspaceError(null);
+      pushToast('success', `Connected Google Workspace for ${result.user.email}.`);
     } catch (err) {
-      setAuthNotice(
+      pushToast(
+        'error',
         err instanceof Error
           ? err.message
           : 'Sign-in was cancelled or blocked. Please allow pop-ups and try again.'
@@ -154,7 +193,6 @@ export default function App() {
       const result = await googleSignIn({ forceConsent: true });
       setUser(result.user);
       setGmailTokenReady(true);
-      setNeedsAuth(false);
       setWorkspaceError(null);
       if (prevUid === result.user.uid) {
         await loadWorkspace();
@@ -167,11 +205,10 @@ export default function App() {
 
   const handleSignOut = async () => {
     await logout();
-    setWorkspace(null);
-    setNeedsAuth(true);
-    setGmailTokenReady(false);
     setUser(null);
+    setGmailTokenReady(false);
     setActiveSection('dashboard');
+    pushToast('success', 'Switched back to Direct Mode (No Login).');
   };
 
   const handleMarkAllNotificationsRead = async () => {
@@ -226,26 +263,26 @@ export default function App() {
     setActiveSection('new-application');
   };
 
-  if (isCheckingAuth) {
+  if (!siteUnlocked) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <div className="w-7 h-7 border-2 border-slate-300 border-t-indigo-900 rounded-full animate-spin mx-auto" />
-          <p className="text-xs text-slate-500">Checking session...</p>
-        </div>
-      </div>
+      <>
+        <SitePasswordGate
+          onUnlocked={() => {
+            setSiteUnlocked(true);
+          }}
+        />
+        <ToastBar
+          toasts={toasts}
+          onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        />
+      </>
     );
   }
 
-  if (needsAuth || !user) {
-    return (
-      <SignedOutLanding
-        onSignIn={handleLogin}
-        isSigningIn={isLoggingIn}
-        notice={authNotice}
-      />
-    );
-  }
+  const activeEmail =
+    user?.email || workspace?.integrations.gmailEmail || workspace?.profile.email || '';
+  const activeDisplayName =
+    workspace?.profile.candidate_name || user?.displayName || (user ? 'HRPilot User' : 'Direct Mode');
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-slate-200">
@@ -312,9 +349,11 @@ export default function App() {
             className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
           >
             <p className="text-xs font-semibold text-slate-900 truncate">
-              {workspace?.profile.candidate_name || user.displayName || 'HRPilot User'}
+              {activeDisplayName}
             </p>
-            <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
+            <p className="text-[11px] text-slate-500 truncate">
+              {activeEmail || 'No login required'}
+            </p>
           </button>
         </div>
       )}
@@ -433,6 +472,28 @@ export default function App() {
               )}
             </div>
 
+            {!user && (
+              <button
+                type="button"
+                onClick={handleLogin}
+                disabled={isLoggingIn}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5 text-slate-500" />
+                {isLoggingIn ? 'Connecting...' : 'Connect Google'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleLockSite}
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+              title="Lock website"
+              aria-label="Lock website"
+            >
+              <Lock className="w-4 h-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => handleNavigate('new-application')}
@@ -496,7 +557,7 @@ export default function App() {
                   followUps={workspace.followUps}
                   resumesCount={workspace.resumes.length}
                   integrations={workspace.integrations}
-                  gmailConnectedEmail={user.email}
+                  gmailConnectedEmail={activeEmail}
                   gmailTokenReady={gmailTokenReady}
                   onNavigate={handleNavigate}
                   onReconnectGmail={handleReconnectGmail}
@@ -541,7 +602,7 @@ export default function App() {
                   profile={workspace.profile}
                   templates={workspace.templates}
                   resumes={workspace.resumes}
-                  senderEmail={user.email || ''}
+                  senderEmail={activeEmail}
                   gmailTokenReady={gmailTokenReady}
                   onRequireGmailReconnect={handleReconnectGmail}
                   onToast={pushToast}
@@ -591,7 +652,7 @@ export default function App() {
                   emailLogs={workspace.emailLogs}
                   applications={workspace.applications}
                   integrations={workspace.integrations}
-                  gmailConnectedEmail={user.email}
+                  gmailConnectedEmail={activeEmail}
                   gmailTokenReady={gmailTokenReady}
                   activeTab={settingsTab}
                   onTabChange={setSettingsTab}

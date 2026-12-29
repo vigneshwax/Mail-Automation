@@ -21,6 +21,7 @@ import {
   deletePrivateDriveFile,
   downloadPrivateDriveFile,
   ensureHrverseDriveFolders,
+  getConfiguredDriveRootFolderId,
   renamePrivateDriveFile,
   uploadPrivateDriveFile,
 } from './googleDrive.ts';
@@ -401,8 +402,8 @@ export async function checkGoogleIntegrationStatus(
       sheetsError: 'Sign in with Google to connect HRVerse Database in Google Sheets.',
       storageProvider: 'google_drive',
       driveConnected: false,
-      driveFolderId: process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || null,
-      driveError: 'Sign in with Google to connect private Google Drive resume storage.',
+      driveFolderId: getConfiguredDriveRootFolderId() || null,
+      driveError: 'Google authorization is required to access your bound Drive folder.',
       gmailConnected: false,
       gmailEmail: gmailEmail || '',
       lastCheckedAt: checkedAt,

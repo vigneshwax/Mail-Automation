@@ -95,6 +95,22 @@ export function clearDriveFolderCacheForUser(userId: string) {
   folderCache.delete(userId);
 }
 
+export const DEFAULT_DRIVE_ROOT_FOLDER_ID = '1vxLTheS3LTSVhlDooQQngO2knQ9Rjx5T';
+
+export function getConfiguredDriveRootFolderId(): string {
+  return (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim() || DEFAULT_DRIVE_ROOT_FOLDER_ID;
+}
+
+export async function checkDriveFolderAccess(
+  accessToken: string,
+  folderId: string
+): Promise<{ id: string; name: string; trashed: boolean }> {
+  return driveJson<{ id: string; name: string; trashed: boolean }>(
+    `${DRIVE_API}/files/${encodeURIComponent(folderId)}?fields=id,name,trashed&supportsAllDrives=true`,
+    accessToken
+  );
+}
+
 export async function ensureHrverseDriveFolders(
   accessToken: string,
   userId: string
@@ -106,8 +122,7 @@ export async function ensureHrverseDriveFolders(
   if (existing) return existing;
 
   const task = (async () => {
-    const configuredRoot = (process.env.GOOGLE_DRIVE_ROOT_FOLDER_ID || '').trim();
-    const rootFolderId = configuredRoot || (await findOrCreateFolder(accessToken, 'HRVerse'));
+    const rootFolderId = getConfiguredDriveRootFolderId() || (await findOrCreateFolder(accessToken, 'HRVerse'));
     const resumesRootId = await findOrCreateFolder(accessToken, 'Resumes', rootFolderId);
     const safeUserFolder = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
     const userFolderId = await findOrCreateFolder(accessToken, safeUserFolder, resumesRootId);

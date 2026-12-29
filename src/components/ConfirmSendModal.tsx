@@ -10,6 +10,7 @@ interface ConfirmSendModalProps {
   subject: string;
   htmlBody: string;
   resumeFileName: string | null;
+  senderEmail?: string;
   sending: boolean;
   isRetry?: boolean;
   onCancel: () => void;
@@ -25,6 +26,7 @@ export function ConfirmSendModal({
   subject,
   htmlBody,
   resumeFileName,
+  senderEmail,
   sending,
   isRetry = false,
   onCancel,
@@ -62,6 +64,12 @@ export function ConfirmSendModal({
 
         <div className="p-6 overflow-y-auto space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm border-b border-slate-200 pb-4">
+            {senderEmail && (
+              <div className="sm:col-span-2">
+                <p className="text-xs text-slate-500">From</p>
+                <p className="font-medium text-slate-900 break-all">{senderEmail}</p>
+              </div>
+            )}
             <div>
               <p className="text-xs text-slate-500">To</p>
               <p className="font-medium text-slate-900 break-all">{recipientEmail}</p>
@@ -92,8 +100,9 @@ export function ConfirmSendModal({
           <div className="flex items-start gap-2.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
             <span>
-              Clicking Confirm &amp; Send submits this message directly through your connected Gmail
-              account. HRPilot records the Gmail message ID and protects against duplicate sends.
+              {senderEmail
+                ? `Clicking Confirm & Send submits this message directly from ${senderEmail}. HRPilot records the message ID and blocks accidental duplicate sends.`
+                : 'Clicking Confirm & Send submits this message directly through your connected Gmail account. HRPilot records the Gmail message ID and protects against duplicate sends.'}
             </span>
           </div>
 

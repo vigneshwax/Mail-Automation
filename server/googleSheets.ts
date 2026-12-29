@@ -10,10 +10,31 @@ const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 
 export const SPREADSHEET_TITLE = 'HRVerse Database';
 
-export const DEFAULT_SPREADSHEET_ID = '12GfRpYJd0n2257cyeuf-9RNOC6R2sxNNrxwEelny5wA';
+export const DEFAULT_SPREADSHEET_ID = '1m30kb36m43ZxoBLp28kGOVPC0Cipk4ehySria6EYdS0';
 
 export function getConfiguredSpreadsheetId(): string {
   return (process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '').trim() || DEFAULT_SPREADSHEET_ID;
+}
+
+export async function checkSpreadsheetAccess(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<{ spreadsheetId: string; title: string; sheetTitles: string[] }> {
+  const meta = await sheetsJson<{
+    spreadsheetId?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  }>(
+    `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}?fields=spreadsheetId,properties.title,sheets.properties.title`,
+    accessToken
+  );
+  return {
+    spreadsheetId: meta.spreadsheetId || spreadsheetId,
+    title: meta.properties?.title || SPREADSHEET_TITLE,
+    sheetTitles: (meta.sheets ?? [])
+      .map((s) => s.properties?.title || '')
+      .filter(Boolean),
+  };
 }
 
 export const SHEET_SCHEMAS: Record<string, string[]> = {

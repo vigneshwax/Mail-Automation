@@ -13,7 +13,33 @@ import {
 } from 'lucide-react';
 import type { IntegrationStatus, SchemaSyncReport } from '../../../shared/types.ts';
 import { apiRequest } from '../../lib/api.ts';
+import {
+  DEFAULT_DRIVE_FOLDER_ID,
+  DEFAULT_SPREADSHEET_ID,
+  getCachedDefaultDriveFolderId,
+  getCachedDefaultSpreadsheetId,
+  getCachedServiceAccountEmail,
+  isPersistentSheetsConfigured,
+} from '../../lib/siteAccessClient.ts';
 import { ConfirmActionModal } from '../ConfirmActionModal.tsx';
+
+interface ConnectionTestResult {
+  ok: boolean;
+  checkedAt: string;
+  sheets: {
+    ok: boolean;
+    spreadsheetId: string;
+    title: string;
+    tabCount: number;
+    error: string | null;
+  };
+  drive: {
+    ok: boolean;
+    folderId: string;
+    name: string;
+    error: string | null;
+  };
+}
 
 interface IntegrationsViewProps {
   integrations: IntegrationStatus;
@@ -40,14 +66,36 @@ export function IntegrationsView({
   const [syncingSchema, setSyncingSchema] = useState(false);
   const [schemaReport, setSchemaReport] = useState<SchemaSyncReport | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+
+  const boundSpreadsheetId =
+    integrations.spreadsheetId || getCachedDefaultSpreadsheetId() || DEFAULT_SPREADSHEET_ID;
+  const boundDriveFolderId =
+    integrations.driveFolderId || getCachedDefaultDriveFolderId() || DEFAULT_DRIVE_FOLDER_ID;
+  const persistentActive = isPersistentSheetsConfigured();
+  const serviceAccountEmail = getCachedServiceAccountEmail();
 
   const handleTestGoogle = async () => {
     setTesting(true);
     try {
-      await apiRequest<IntegrationStatus>('/api/integrations/status');
+      const result = await apiRequest<ConnectionTestResult>('/api/integrations/test-connection', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setTestResult(result);
       await onRefreshStatus();
-      onToast('success', 'Google Sheets, Drive, and Gmail statuses refreshed.');
+      if (result.ok) {
+        onToast(
+          'success',
+          `Verified live read access to Sheet "${result.sheets.title}" and Drive folder "${result.drive.name}".`
+        );
+      } else {
+        onToast(
+          'error',
+          result.sheets.error || result.drive.error || 'Connection test did not pass.'
+        );
+      }
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Status check failed.');
     } finally {
@@ -89,27 +137,50 @@ export function IntegrationsView({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Integration Centre</h1>
         )}
         <p className="text-xs text-slate-500 mt-1">
-          Live connection status for Gmail API, Google Sheets database, and private Google Drive resume storage. OAuth tokens remain strictly in browser memory.
+          Default Google Sheets database, private Google Drive folder, and independent Gmail/SMTP email delivery status.
         </p>
       </div>
 
+      {persistentActive ? (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 text-xs text-emerald-900 space-y-1">
+          <p className="font-semibold flex items-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            Default Always-On Google Sheets &amp; Drive Enabled
+          </p>
+          <p className="text-emerald-800 leading-relaxed">
+            Connected via server credentials so your default Sheet and Drive folder stay active without browser re-login. Ensure both are shared as <strong>Editor</strong> with{' '}
+            <span className="font-mono break-all">{serviceAccountEmail}</span>.
+          </p>
+        </div>
+      ) : (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-900 space-y-1">
+          <p className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            Default Resources Bound · Waiting for Google Authorization
+          </p>
+          <p className="text-amber-800 leading-relaxed">
+            Spreadsheet <span className="font-mono">{boundSpreadsheetId}</span> and Drive folder <span className="font-mono">{boundDriveFolderId}</span> are bound as default so no duplicates are created. To keep them permanently connected on the server without signing in each session, add <strong>GOOGLE_SERVICE_ACCOUNT_JSON</strong> in <strong>Settings → Secrets</strong> and share both resources with its service account email as <strong>Editor</strong>.
+          </p>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Gmail */}
+        {/* Gmail / SMTP */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-5">
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
               <Mail className="w-5 h-5 text-indigo-800" />
-              <h2 className="text-base font-semibold text-slate-900">Gmail API</h2>
+              <h2 className="text-base font-semibold text-slate-900">Gmail API / SMTP</h2>
             </div>
             <div className="text-xs space-y-1.5 text-slate-600">
               <p>
                 Status:{' '}
                 <strong className={gmailTokenReady ? 'text-emerald-700' : 'text-amber-700'}>
-                  {gmailTokenReady ? 'Connected (Drafts & Send)' : 'Reconnect Needed'}
+                  {gmailTokenReady ? 'Connected (Ready to Send)' : 'Not Configured'}
                 </strong>
               </p>
               <p>Account: {gmailConnectedEmail || 'Not connected'}</p>
-              <p>Scope: gmail.compose (drafts &amp; sending, least privilege)</p>
+              <p>SMTP email automation runs independently of Sheets &amp; Drive.</p>
             </div>
           </div>
 
@@ -133,7 +204,7 @@ export function IntegrationsView({
           </div>
         </div>
 
-        {/* Google Sheets Database */}
+        {/* Google Sheets Database (Default Bound) */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-5">
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
@@ -144,18 +215,16 @@ export function IntegrationsView({
               <p>
                 Status:{' '}
                 <strong className={integrations.sheetsConnected ? 'text-emerald-700' : 'text-amber-700'}>
-                  {integrations.sheetsConnected ? 'Connected' : 'Disconnected'}
+                  {integrations.sheetsConnected ? 'Connected (Default)' : 'Default Bound · Needs Auth'}
                 </strong>
               </p>
-              <p>Spreadsheet: {integrations.spreadsheetTitle}</p>
+              <p>Spreadsheet: {integrations.spreadsheetTitle || 'HRVerse Database'}</p>
               <p>
                 Worksheets: 13 structured tabs (Core HRPilot, Monthly_Reports, Bulk_Email_Contacts, Bulk_Email_Campaigns, Bulk_Email_Logs)
               </p>
-              {integrations.spreadsheetId && (
-                <p className="font-mono text-[11px] text-slate-500 break-all">
-                  ID: {integrations.spreadsheetId}
-                </p>
-              )}
+              <p className="font-mono text-[11px] text-slate-500 break-all">
+                ID: {boundSpreadsheetId}
+              </p>
               <p>Last Checked: {integrations.lastCheckedAt.slice(0, 19).replace('T', ' ')}</p>
               {integrations.sheetsError && (
                 <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 leading-relaxed">
@@ -186,23 +255,21 @@ export function IntegrationsView({
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
-              {testing ? 'Checking...' : 'Test'}
+              {testing ? 'Checking...' : 'Test Connection'}
             </button>
-            {integrations.spreadsheetId && (
-              <a
-                href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(integrations.spreadsheetId)}/edit`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"
-              >
-                Open Sheet
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
+            <a
+              href={`https://docs.google.com/spreadsheets/d/${encodeURIComponent(boundSpreadsheetId)}/edit`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"
+            >
+              Open Sheet
+              <ExternalLink className="w-3 h-3" />
+            </a>
           </div>
         </div>
 
-        {/* Google Drive Storage */}
+        {/* Google Drive Storage (Default Bound) */}
         <div className="bg-white border border-slate-200 rounded-xl p-6 flex flex-col justify-between space-y-5">
           <div className="space-y-3">
             <div className="flex items-center gap-2.5">
@@ -213,16 +280,14 @@ export function IntegrationsView({
               <p>
                 Status:{' '}
                 <strong className={integrations.driveConnected ? 'text-emerald-700' : 'text-amber-700'}>
-                  {integrations.driveConnected ? 'Connected (Private)' : 'Disconnected'}
+                  {integrations.driveConnected ? 'Connected (Default)' : 'Default Bound · Needs Auth'}
                 </strong>
               </p>
-              <p>Folder Path: HRVerse / Resumes / &lt;user_id&gt;</p>
+              <p>Folder Path: Bound Root / Resumes / &lt;user_id&gt;</p>
               <p>Accepted Files: PDF &amp; DOCX (max 10 MB, signature verified)</p>
-              {integrations.driveFolderId && (
-                <p className="font-mono text-[11px] text-slate-500 break-all">
-                  Folder ID: {integrations.driveFolderId}
-                </p>
-              )}
+              <p className="font-mono text-[11px] text-slate-500 break-all">
+                Folder ID: {boundDriveFolderId}
+              </p>
               {integrations.driveError && (
                 <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 leading-relaxed">
                   {integrations.driveError}
@@ -230,13 +295,89 @@ export function IntegrationsView({
               )}
             </div>
           </div>
-          <div className="pt-3 border-t border-slate-100">
-            <span className="text-xs text-slate-500">
-              No public sharing links are ever created.
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={testing || syncingSchema}
+                onClick={handleTestGoogle}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
+                {testing ? 'Checking...' : 'Test'}
+              </button>
+              <a
+                href={`https://drive.google.com/drive/folders/${encodeURIComponent(boundDriveFolderId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100"
+              >
+                Open Folder
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Private only
             </span>
           </div>
         </div>
       </div>
+
+      {/* Live Non-Destructive Connection Test Result */}
+      {testResult && (
+        <div
+          className={`border rounded-xl p-4 text-xs space-y-2 ${
+            testResult.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-semibold flex items-center gap-1.5">
+              {testResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              )}
+              Live Connection Test — {testResult.checkedAt.slice(0, 19).replace('T', ' ')}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="bg-white/80 border border-black/5 rounded-lg p-3 space-y-1">
+              <p className="font-semibold">
+                Google Sheet:{' '}
+                <span className={testResult.sheets.ok ? 'text-emerald-700' : 'text-amber-700'}>
+                  {testResult.sheets.ok
+                    ? `Readable (${testResult.sheets.tabCount} tabs)`
+                    : 'Not Verified'}
+                </span>
+              </p>
+              <p className="font-mono text-[11px] text-slate-600 break-all">
+                {testResult.sheets.spreadsheetId}
+              </p>
+              {testResult.sheets.error && (
+                <p className="text-amber-800 leading-relaxed">{testResult.sheets.error}</p>
+              )}
+            </div>
+            <div className="bg-white/80 border border-black/5 rounded-lg p-3 space-y-1">
+              <p className="font-semibold">
+                Google Drive Folder:{' '}
+                <span className={testResult.drive.ok ? 'text-emerald-700' : 'text-amber-700'}>
+                  {testResult.drive.ok
+                    ? `Accessible (${testResult.drive.name || 'Root Folder'})`
+                    : 'Not Verified'}
+                </span>
+              </p>
+              <p className="font-mono text-[11px] text-slate-600 break-all">
+                {testResult.drive.folderId}
+              </p>
+              {testResult.drive.error && (
+                <p className="text-amber-800 leading-relaxed">{testResult.drive.error}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Live Schema Update Error */}
       {schemaError && (
@@ -346,7 +487,7 @@ export function IntegrationsView({
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
         <h2 className="text-sm font-semibold text-slate-900">Self-Hosted &amp; Scheduled Follow-Up Setup</h2>
         <p className="text-xs text-slate-600 leading-relaxed">
-          HRPilot runs directly on Google Sheets, Google Drive, and Gmail APIs with zero Supabase or AI API dependencies.
+          HRPilot runs directly on Google Sheets, Google Drive, and Gmail/SMTP with zero Supabase or AI API dependencies.
           If you want automated daily overdue follow-up notifications when the app is closed, install the Apps Script time-driven
           trigger in <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded">/apps-script/followUpTrigger.gs</code> inside your
           HRVerse Database spreadsheet. Full setup instructions are available in{' '}
@@ -356,8 +497,8 @@ export function IntegrationsView({
 
       <ConfirmActionModal
         open={confirmDisconnect}
-        title="Disconnect Google & sign out?"
-        description="This clears your in-memory Google access token (Sheets, Drive, and Gmail) and signs you out of HRPilot."
+        title="Disconnect personal Google session?"
+        description="This clears your optional browser Google token. Your default Sheet and Drive bindings remain preserved."
         confirmLabel="Disconnect"
         destructive
         onCancel={() => setConfirmDisconnect(false)}

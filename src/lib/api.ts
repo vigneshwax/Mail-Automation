@@ -1,4 +1,14 @@
 import { getAccessToken, getIdToken } from './auth.ts';
+import {
+  downloadLocalResumeBlob,
+  handleLocalApiRequest,
+  previewLocalResumeObjectUrl,
+} from './localWorkspace.ts';
+import {
+  isPersistentSheetsConfigured,
+  notifySiteAccessRevoked,
+  siteAuthHeaders,
+} from './siteAccessClient.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -23,25 +33,26 @@ export async function apiRequest<T = unknown>(
   } = options;
 
   const idToken = await getIdToken();
-  if (!idToken) {
-    throw new ApiError('Your session expired. Please sign in with Google again.', 401, 'AUTH_REQUIRED');
+  const googleToken = await getAccessToken();
+  const alwaysOnServer = isPersistentSheetsConfigured();
+
+  // Local browser fallback only when neither Google sign-in nor always-on server Sheets/Drive are active
+  if (!alwaysOnServer && (!idToken || ((includeGoogleToken || includeGmailToken) && !googleToken))) {
+    return handleLocalApiRequest<T>(url, rest);
   }
 
   const headers = new Headers(customHeaders);
-  headers.set('Authorization', `Bearer ${idToken}`);
+  if (idToken) {
+    headers.set('Authorization', `Bearer ${idToken}`);
+  }
+  for (const [k, v] of Object.entries(siteAuthHeaders())) {
+    headers.set(k, v);
+  }
   if (rest.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  if (includeGoogleToken || includeGmailToken) {
-    const googleToken = await getAccessToken();
-    if (!googleToken) {
-      throw new ApiError(
-        'Google Workspace authorization expired. Click Reconnect Google to continue.',
-        401,
-        'GOOGLE_AUTH_REQUIRED'
-      );
-    }
+  if ((includeGoogleToken || includeGmailToken) && googleToken) {
     headers.set('X-HRVerse-Workspace-Token', googleToken);
   }
 
@@ -55,6 +66,10 @@ export async function apiRequest<T = unknown>(
       const cloned = res.clone();
       const parsed = (await cloned.json().catch(() => ({}))) as { code?: string };
       payloadCode = parsed.code || '';
+    }
+    if (payloadCode === 'SITE_ACCESS_REQUIRED') {
+      notifySiteAccessRevoked();
+      throw new ApiError('Site password session expired. Please unlock again.', 401, 'SITE_ACCESS_REQUIRED');
     }
     if (payloadCode !== 'GOOGLE_AUTH_REQUIRED' && payloadCode !== 'GMAIL_AUTH_REQUIRED') {
       const refreshedIdToken = await getIdToken(true);
@@ -86,14 +101,16 @@ export async function apiRequest<T = unknown>(
 export async function downloadResumeBlob(resumeId: string, filename: string): Promise<void> {
   const idToken = await getIdToken();
   const googleToken = await getAccessToken();
-  if (!idToken || !googleToken) {
-    throw new ApiError('Sign in with Google to download resumes.', 401, 'GOOGLE_AUTH_REQUIRED');
+  const alwaysOnServer = isPersistentSheetsConfigured();
+  if (!alwaysOnServer && (!idToken || !googleToken)) {
+    downloadLocalResumeBlob(resumeId, filename);
+    return;
   }
+  const reqHeaders: Record<string, string> = { ...siteAuthHeaders() };
+  if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+  if (googleToken) reqHeaders['X-HRVerse-Workspace-Token'] = googleToken;
   const res = await fetch(`/api/resumes/${encodeURIComponent(resumeId)}/download`, {
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'X-HRVerse-Workspace-Token': googleToken,
-    },
+    headers: reqHeaders,
   });
   if (!res.ok) {
     throw new ApiError('Unable to download resume file from Google Drive.', res.status);
@@ -112,14 +129,15 @@ export async function downloadResumeBlob(resumeId: string, filename: string): Pr
 export async function previewResumeObjectUrl(resumeId: string): Promise<string> {
   const idToken = await getIdToken();
   const googleToken = await getAccessToken();
-  if (!idToken || !googleToken) {
-    throw new ApiError('Sign in with Google to preview resumes.', 401, 'GOOGLE_AUTH_REQUIRED');
+  const alwaysOnServer = isPersistentSheetsConfigured();
+  if (!alwaysOnServer && (!idToken || !googleToken)) {
+    return previewLocalResumeObjectUrl(resumeId);
   }
+  const reqHeaders: Record<string, string> = { ...siteAuthHeaders() };
+  if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+  if (googleToken) reqHeaders['X-HRVerse-Workspace-Token'] = googleToken;
   const res = await fetch(`/api/resumes/${encodeURIComponent(resumeId)}/preview`, {
-    headers: {
-      Authorization: `Bearer ${idToken}`,
-      'X-HRVerse-Workspace-Token': googleToken,
-    },
+    headers: reqHeaders,
   });
   if (!res.ok) {
     throw new ApiError('Unable to preview resume file from Google Drive.', res.status);
